@@ -651,14 +651,16 @@ static void T5GemmaWriteDecoderKV(const T5GemmaDecoderLayerWeightsPtrs& layer,
   const LayerConfig& layer_config = layer.layer_config;
   const size_t cache_layer_size = layer_config.CacheLayerSize();
   for (size_t qi = 0; qi < qbatch.Size(); ++qi) {
-    if (qbatch.KV(qi).IsTiled()) {
+    // `IsTiled` is also true for caches that have a flat `kv_cache`. We only
+    // require that the latter holds the whole sequence.
+    if (qbatch.KV(qi).cache && qbatch.KV(qi).cache->kv_is_scratch) {
       HWY_ABORT(
           "T5Gemma reference decoder self-attention currently requires the "
           "plain KV cache; tiled/transposed KV cache support is not wired "
           "yet.");
     }
     const size_t pos = qbatch.Pos(qi);
-    HWY_ASSERT(pos < qbatch.KV(qi).SeqLen());
+    HWY_ASSERT(pos < qbatch.KV(qi).kv_cache.Rows());
     const size_t layer_offset =
         qbatch.KV(qi).cache ? qbatch.KV(qi).cache->layer_flat_offsets[layer_idx]
                             : layer_idx * cache_layer_size;
@@ -1000,15 +1002,16 @@ static void T5GemmaGenerateT(const ModelConfig& config,
                              Activations& activations, QBatch& qbatch,
                              MatMulEnv& env, TimingInfo& timing_info) {
   hwy::BitSet4096<> non_eos;
+  // Not `SeqLen`, which may be rounded up to more than the rows of `kv_cache`.
+  size_t max_gen_steps = runtime_config.max_generated_tokens;
   for (size_t qi = 0; qi < qbatch.Size(); ++qi) {
     non_eos.Set(qi);
     qbatch.PrevToken(qi) = BOS_ID;
+    max_gen_steps = HWY_MIN(max_gen_steps, qbatch.KV(qi).kv_cache.Rows());
   }
 
   const SampleFunc sample_token =
       ChooseSampleFunc(runtime_config, engine, rng_stream_base, env.ctx);
-  const size_t max_gen_steps =
-      HWY_MIN(runtime_config.max_generated_tokens, qbatch.KV(0).SeqLen());
   const LayerConfig& layer_config = config.decoder_layer_configs[0];
   MatStorageT<float> decoder_kv(MatFactory(
       "t5_d_kv", qbatch.Size(), MaxKVCols(config.decoder_layer_configs),

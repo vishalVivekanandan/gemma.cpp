@@ -385,6 +385,7 @@ set(GEMMA_TEST_FILES
   gemma/embeddings_test.cc
   gemma/ffw_test.cc
   gemma/gemma_args_test.cc
+  gemma/t5gemma_test.cc
   gemma/tensor_info_test.cc
   gemma/weights_test.cc
   io/blob_store_test.cc
