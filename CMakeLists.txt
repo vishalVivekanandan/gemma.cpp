@@ -382,6 +382,7 @@ set(GEMMA_TEST_FILES
   compression/q4_0_test.cc
   compression/sfp_test.cc
   deepseek/deepseek_test.cc
+  gemma/api_server_test.cc
   gemma/embeddings_test.cc
   gemma/ffw_test.cc
   gemma/gemma_args_test.cc
@@ -443,6 +444,9 @@ foreach (TESTFILE IN LISTS GEMMA_TEST_FILES)
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   )
 endforeach ()
+
+# Includes `api_server.cc`, hence requires the same libraries.
+target_link_libraries(api_server_test PRIVATE nlohmann_json::nlohmann_json httplib_interface)
 
 # Build the integration tests, but do NOT call gtest_discover_tests on them:
 # they require --weights at runtime and crash during the discovery step.

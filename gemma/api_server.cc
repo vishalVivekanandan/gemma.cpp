@@ -194,6 +194,15 @@ RuntimeConfig ParseGenerationConfig(const json& request,
   return config;
 }
 
+// Returns the position at which the next turn of a session starts, given the
+// end of the current turn. The last token (EOS unless we reached the maximum
+// number of tokens) was streamed but not fed to the model, hence it has no KV
+// cache entry and the next turn must overwrite its position. Encoder-decoder
+// models do not support continuing, hence always start from zero.
+size_t NextTurnPos(const ModelConfig& config, size_t end_pos) {
+  return (config.is_encoder_decoder || end_pos == 0) ? 0 : end_pos - 1;
+}
+
 // Unified response formatter - creates consistent format regardless of request
 // type
 json CreateAPIResponse(const std::string& text,
@@ -256,17 +265,18 @@ void HandleGenerateContentNonStreaming(ServerState& state,
       TimingInfo timing_info = {.verbosity = 0};
       size_t prefix_end = 0;
 
+      // Unlike `session->abs_pos`, only counts the tokens of this turn.
+      size_t tokens_streamed = 0;
+      // Encoder-decoder models only stream the decoder outputs.
+      const size_t prompt_size =
+          state.gemma->Config().is_encoder_decoder ? 0 : tokens.size();
+
       // Temporarily redirect output to capture response
       std::stringstream output;
-      runtime_config.stream_token = [&output, &state, &session, &tokens](
-                                        int token, float) {
+      runtime_config.stream_token = [&output, &state, &tokens_streamed,
+                                     prompt_size](int token, float) {
         // Skip prompt tokens
-        if (session->abs_pos < tokens.size()) {
-          session->abs_pos++;
-          return true;
-        }
-
-        session->abs_pos++;
+        if (tokens_streamed++ < prompt_size) return true;
 
         // Check for EOS
         if (state.gemma->Config().IsEOS(token)) {
@@ -284,13 +294,15 @@ void HandleGenerateContentNonStreaming(ServerState& state,
       state.gemma->Generate(runtime_config, tokens, session->abs_pos,
                             prefix_end, *session->kv_cache, *state.env,
                             timing_info);
+      const size_t end_pos = session->abs_pos + tokens_streamed;
+      session->abs_pos = NextTurnPos(state.gemma->Config(), end_pos);
 
       // Create response
       response = CreateAPIResponse(output.str(), false);
       response["usageMetadata"] = {
           {"promptTokenCount", tokens.size()},
-          {"candidatesTokenCount", session->abs_pos - tokens.size()},
-          {"totalTokenCount", session->abs_pos}};
+          {"candidatesTokenCount", tokens_streamed - prompt_size},
+          {"totalTokenCount", end_pos}};
     }
     state.TouchSession(session);
 
@@ -365,16 +377,17 @@ void HandleGenerateContentStreaming(ServerState& state,
                   state.gemma->Tokenizer(), state.gemma->ChatTemplate(),
                   state.gemma->Config().wrapping, session->abs_pos, prompt);
 
+              // Unlike `session->abs_pos`, only counts the tokens of this turn.
+              size_t tokens_streamed = 0;
+              // Encoder-decoder models only stream the decoder outputs.
+              const size_t prompt_size =
+                  state.gemma->Config().is_encoder_decoder ? 0 : tokens.size();
+
               // Stream token callback
               std::string accumulated_text;
               auto stream_token = [&](int token, float) {
                 // Skip prompt tokens
-                if (session->abs_pos < tokens.size()) {
-                  session->abs_pos++;
-                  return true;
-                }
-
-                session->abs_pos++;
+                if (tokens_streamed++ < prompt_size) return true;
 
                 // Check for EOS
                 if (state.gemma->Config().IsEOS(token)) {
@@ -405,12 +418,14 @@ void HandleGenerateContentStreaming(ServerState& state,
               state.gemma->Generate(runtime_config, tokens, session->abs_pos,
                                     prefix_end, *session->kv_cache, *state.env,
                                     timing_info);
+              const size_t end_pos = session->abs_pos + tokens_streamed;
+              session->abs_pos = NextTurnPos(state.gemma->Config(), end_pos);
 
               // Send final event using unified formatter
               final_event["usageMetadata"] = {
                   {"promptTokenCount", tokens.size()},
-                  {"candidatesTokenCount", session->abs_pos - tokens.size()},
-                  {"totalTokenCount", session->abs_pos}};
+                  {"candidatesTokenCount", tokens_streamed - prompt_size},
+                  {"totalTokenCount", end_pos}};
             }
             state.TouchSession(session);
 
