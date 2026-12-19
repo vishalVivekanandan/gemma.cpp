@@ -72,16 +72,6 @@ void GenerateDSparkV4(const ModelConfig& config,
       runtime_config.max_generated_tokens > 0
           ? HWY_MIN(prefill_max_steps, runtime_config.max_generated_tokens)
           : prefill_max_steps;
-  const size_t last_prefilled_row = qbatch.Pos(0) - qbatch.InitialPos(0) - 1;
-  if (last_prefilled_row > 0) {
-    activations.dspark_main_hiddens.OverrideRows(last_prefilled_row + 1);
-    hwy::CopyBytes(activations.dspark_main_hiddens.Row(last_prefilled_row),
-                   activations.dspark_main_hiddens.Row(0),
-                   3 * config.model_dim * sizeof(float));
-    DeepSeekCommitDSparkKV(last_prefilled_row + 1, qbatch.InitialPos(0),
-                           weights, activations, qbatch, env);
-    activations.dspark_main_hiddens.OverrideRows(1);
-  }
   env.ctx.profiler.PrintResults();
 
   hwy::BitSet4096<> non_eos;

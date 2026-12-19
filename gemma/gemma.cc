@@ -1315,6 +1315,9 @@ static HWY_NOINLINE void PrefillTBatch(const ModelConfig& config,
                              /*out_confidences=*/nullptr,
                              /*confidence_threshold=*/0.0f, weights,
                              activations, qbatch_1, env);
+          // `dspark_main_hiddens` only holds the rows of this batch.
+          DeepSeekCommitDSparkKV(tbatch_size, qbatch_1.Pos(0), weights,
+                                 activations, qbatch_1, env);
         } else {
           DeepSeekMTPStep(tbatch_size, next.data(), /*compute_logits=*/false,
                           weights, activations, qbatch_1, env);

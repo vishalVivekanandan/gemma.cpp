@@ -570,18 +570,19 @@ void TestDeepSeekVerifyStepState() {
   EXPECT_EQ(kv_mismatches, size_t{0});
 }
 
-void TestDeepSeekDSpark() {
-  ThreadingContext ctx({});
-  MatMulEnv env(ctx);
-  std::vector<MatOwner> mat_owners;
-
+static ModelConfig TinyDSparkConfig() {
   ModelConfig config = TinyDeepSeekConfig();
   config.num_mtp_layers = 3;
   config.eos_id = static_cast<int>(config.vocab_size);
   config.secondary_eos_id = static_cast<int>(config.vocab_size);
+  return config;
+}
 
-  WeightsPtrs weights(config);
-  ASSERT_EQ(weights.mtp_layers.size(), size_t{3});
+// Initializes weights such that drafts are often accepted.
+static void InitDSparkWeights(const ModelConfig& config, ThreadingContext& ctx,
+                              WeightsPtrs& weights,
+                              std::vector<MatOwner>& mat_owners) {
+  HWY_ASSERT(weights.mtp_layers.size() == size_t{3});
   uint64_t seed = 200;
   weights.ForEachTensor(nullptr, nullptr, [&](const TensorArgs& t) HWY_ATTR {
     const char* name = t.mat.Name();
@@ -641,6 +642,16 @@ void TestDeepSeekDSpark() {
   SetF32(weights.mtp_conf_proj, [](size_t, size_t c) HWY_ATTR {
     return (c == 0) ? 2.5f : 0.01f;
   });
+}
+
+void TestDeepSeekDSpark() {
+  ThreadingContext ctx({});
+  MatMulEnv env(ctx);
+  std::vector<MatOwner> mat_owners;
+
+  const ModelConfig config = TinyDSparkConfig();
+  WeightsPtrs weights(config);
+  InitDSparkWeights(config, ctx, weights, mat_owners);
 
   std::vector<int> prompt_vec(12);
   std::iota(prompt_vec.begin(), prompt_vec.end(), 2);
@@ -675,6 +686,70 @@ void TestDeepSeekDSpark() {
   }
 }
 
+// The DSpark block's KV cache must not depend on how the prompt is split into
+// prefill batches.
+void TestDeepSeekDSparkPrefillBatches() {
+  ThreadingContext ctx({});
+  MatMulEnv env(ctx);
+  std::vector<MatOwner> mat_owners;
+
+  const ModelConfig config = TinyDSparkConfig();
+  WeightsPtrs weights(config);
+  InitDSparkWeights(config, ctx, weights, mat_owners);
+
+  std::vector<int> prompt_vec(12);
+  std::iota(prompt_vec.begin(), prompt_vec.end(), 2);
+  const PromptTokens prompt(prompt_vec);
+
+  const auto prefill = [&](size_t prefill_tbatch_size) HWY_ATTR {
+    InferenceArgs inference_args;
+    KVCache kv_cache(config, inference_args, ctx.allocator);
+    ZeroInit(kv_cache.kv_cache);
+    RuntimeConfig runtime_config;
+    runtime_config.max_generated_tokens = 0;
+    runtime_config.prefill_tbatch_size = prefill_tbatch_size;
+    runtime_config.verbosity = 0;
+    runtime_config.use_mtp = true;
+    runtime_config.stream_token = [](int, float) { return true; };
+    const AesCtrEngine engine(/*deterministic=*/true);
+    TimingInfo timing_info = {.verbosity = 0};
+    GenerateSingleT(prompt, /*pos=*/0, /*prefix_end=*/0, config, runtime_config,
+                    engine, /*rng_stream_base=*/0, weights, kv_cache, env,
+                    timing_info);
+    return kv_cache;
+  };
+
+  // See the note on tolerances in `TestDeepSeekVerifyStepState`.
+  const float kTol = 0.1f;
+  const KVCache expected = prefill(/*prefill_tbatch_size=*/1);
+  for (size_t prefill_tbatch_size : {4, 11, 64}) {
+    const KVCache actual = prefill(prefill_tbatch_size);
+    size_t mismatches = 0;
+    // The last prompt token is not prefilled.
+    for (size_t row = 0; row < prompt_vec.size() - 1; ++row) {
+      for (size_t c = expected.layer_flat_offsets[config.num_layers];
+           c < expected.kv_cache.Cols(); ++c) {
+        const float e =
+            hwy::ConvertScalarTo<float>(expected.kv_cache.Row(row)[c]);
+        const float a =
+            hwy::ConvertScalarTo<float>(actual.kv_cache.Row(row)[c]);
+        if (fabsf(e - a) > kTol * (1.0f + fabsf(e)) && ++mismatches <= 4) {
+          ADD_FAILURE() << "tbatch " << prefill_tbatch_size << " kv[" << row
+                        << "," << c << "]: expected " << e << " actual " << a;
+        }
+      }
+    }
+    EXPECT_EQ(mismatches, size_t{0}) << "tbatch " << prefill_tbatch_size;
+  }
+
+  // Nothing to prefill.
+  const size_t kMaxTokens = 10;
+  EXPECT_EQ(GreedyGenerate(config, weights, {5}, kMaxTokens, /*use_mtp=*/true,
+                           ctx, env)
+                .size(),
+            kMaxTokens);
+}
+
 }  // namespace HWY_NAMESPACE
 }  // namespace gcpp
 HWY_AFTER_NAMESPACE();
@@ -687,6 +762,7 @@ HWY_EXPORT_AND_TEST_P(DeepSeekTest, TestDeepSeekTiny);
 HWY_EXPORT_AND_TEST_P(DeepSeekTest, TestDeepSeekVerifyStepState);
 HWY_EXPORT_AND_TEST_P(DeepSeekTest, TestDeepSeekMTPEquivalence);
 HWY_EXPORT_AND_TEST_P(DeepSeekTest, TestDeepSeekDSpark);
+HWY_EXPORT_AND_TEST_P(DeepSeekTest, TestDeepSeekDSparkPrefillBatches);
 HWY_AFTER_TEST();
 
 }  // namespace gcpp
