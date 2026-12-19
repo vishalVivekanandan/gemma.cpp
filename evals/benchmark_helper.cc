@@ -77,9 +77,14 @@ QueryResult GemmaEnv::QueryModel(const std::vector<int>& tokens) {
               << "\ttemperature: " << runtime_config_.temperature << "\n";
   }
   gcpp::TimingInfo timing_info{.verbosity = runtime_config_.verbosity};
+  // Restore afterwards because our callback refers to local variables, and
+  // would take precedence over `stream_token` in subsequent queries.
+  const BatchStreamFunc previous_batch_stream_token =
+      runtime_config_.batch_stream_token;
   runtime_config_.batch_stream_token = batch_stream_token;
   gemma_.Generate(runtime_config_, tokens, /*start_pos=*/0, kv_caches_[0], env_,
                   timing_info);
+  runtime_config_.batch_stream_token = previous_batch_stream_token;
   return result;
 }
 
@@ -120,6 +125,9 @@ QueryResultAndMetrics GemmaEnv::BatchQueryModelWithMetrics(
     }
     return true;
   };
+  // Restore afterwards, see `QueryModel`.
+  const BatchStreamFunc previous_batch_stream_token =
+      runtime_config_.batch_stream_token;
   runtime_config_.batch_stream_token = batch_stream_token;
   MaybePrint(2, runtime_config_.verbosity,
              "Max gen: %zu temp: %f tbatch: %zu qbatch: %zu\n",
@@ -137,6 +145,7 @@ QueryResultAndMetrics GemmaEnv::BatchQueryModelWithMetrics(
   gcpp::AllQueries all_queries(queries_prompt, kv_caches, prefix_end);
   gcpp::TimingInfo timing_info = {.verbosity = runtime_config_.verbosity};
   gemma_.GenerateBatch(runtime_config_, all_queries, env_, timing_info);
+  runtime_config_.batch_stream_token = previous_batch_stream_token;
   return {res, timing_info};
 }
 

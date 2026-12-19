@@ -382,6 +382,7 @@ set(GEMMA_TEST_FILES
   compression/q4_0_test.cc
   compression/sfp_test.cc
   deepseek/deepseek_test.cc
+  evals/benchmark_helper_test.cc
   gemma/embeddings_test.cc
   gemma/ffw_test.cc
   gemma/gemma_args_test.cc

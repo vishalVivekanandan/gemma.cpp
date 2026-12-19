@@ -1127,6 +1127,27 @@ cc_test(
 )
 
 cc_test(
+    name = "benchmark_helper_test",
+    srcs = ["evals/benchmark_helper_test.cc"],
+    deps = [
+        ":benchmark_helper",
+        ":configs",
+        ":gemma_args",
+        ":mat",
+        ":model_store",
+        ":threading_context",
+        ":tokenizer",
+        ":weights",
+        "@googletest//:gtest_main",  # buildcleaner: keep
+        "//compression:types",
+        "//io",
+        "//io:blob_store",
+        "@com_google_sentencepiece//src:sentencepiece_model_cc_proto",
+        "@highway//:hwy",
+    ],
+)
+
+cc_test(
     name = "gemma_test",
     srcs = [
         "evals/gemma_test.cc",
